@@ -1,12 +1,54 @@
 import { NextResponse } from 'next/server';
 import { adminDb } from '@/lib/firebaseAdmin';
+import { isWeekend } from '@/lib/calendarUtils';
 import nodemailer from 'nodemailer';
 
 export const dynamic = 'force-dynamic';
 
+function getTodaySP(): string {
+    return new Intl.DateTimeFormat("en-CA", {
+        timeZone: "America/Sao_Paulo",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+    }).format(new Date());
+}
+
 export async function GET(request: Request) {
     try {
-        const today = new Date().toISOString().split("T")[0];
+        const today = getTodaySP();
+
+        // Verifica se o cron de e-mail está pausado (ex: férias/recesso) ou se hoje não é dia letivo
+        const [cronSettingsSnap, blockedDateSnap] = await Promise.all([
+            adminDb.collection("settings").doc("email_cron").get(),
+            adminDb.collection("blocked_dates").doc(today).get()
+        ]);
+
+        const cronSettings = cronSettingsSnap.exists ? cronSettingsSnap.data() : null;
+        if (cronSettings?.paused === true) {
+            const reason = cronSettings.reason || "Período de férias/recesso escolar";
+            console.log(`Cron de e-mail pausado (${reason}). Nenhum e-mail enviado.`);
+            return NextResponse.json({
+                paused: true,
+                message: `Envio automático de e-mails pausado: ${reason}.`,
+                resumeDate: cronSettings.resumeDate || null
+            }, { status: 200 });
+        }
+
+        const { searchParams } = new URL(request.url);
+        const targetEmail = searchParams.get('email');
+
+        if (!targetEmail) {
+            if (isWeekend(today)) {
+                console.log(`Cron pulado: ${today} é fim de semana.`);
+                return NextResponse.json({ skipped: true, message: 'Fim de semana. E-mail não enviado.' }, { status: 200 });
+            }
+            if (blockedDateSnap.exists) {
+                const blockReason = blockedDateSnap.data()?.reason || "Data bloqueada no calendário";
+                console.log(`Cron pulado: ${today} bloqueado (${blockReason}).`);
+                return NextResponse.json({ skipped: true, message: `Data bloqueada (${blockReason}). E-mail não enviado.` }, { status: 200 });
+            }
+        }
 
         // OTIMIZAÇÃO: Busca registros de HOJE, alunos ativos e dispensas médicas em paralelo
         const attendanceRef = adminDb.collection("attendance");
@@ -150,8 +192,6 @@ export async function GET(request: Request) {
 
         const missingClasses = allClasses.filter(cls => !completedClassesToday.has(cls));
 
-        const { searchParams } = new URL(request.url);
-        const targetEmail = searchParams.get('email');
         const loggedUserEmail = searchParams.get('loggedUserEmail');
         const isForce = searchParams.get('force') === 'true';
 

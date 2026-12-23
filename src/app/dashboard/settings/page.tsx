@@ -19,6 +19,13 @@ export default function SettingsPage() {
     const [isSaving, setIsSaving] = useState(false);
     const [feedback, setFeedback] = useState<{ type: "success" | "error"; msg: string } | null>(null);
 
+    // States for Email Cron Pause
+    const [cronPaused, setCronPaused] = useState(true);
+    const [cronReason, setCronReason] = useState("Férias Escolares (Retorno às aulas em 11/02/2027 - Calendário SEDUC-SP 2027)");
+    const [cronResumeDate, setCronResumeDate] = useState("2027-02-11");
+    const [isSavingCron, setIsSavingCron] = useState(false);
+    const [cronFeedback, setCronFeedback] = useState<{ type: "success" | "error"; msg: string } | null>(null);
+
     // States for Calendar Blocking
     const [blockedList, setBlockedList] = useState<BlockedDate[]>([]);
     const [blockDate, setBlockDate] = useState("");
@@ -31,12 +38,22 @@ export default function SettingsPage() {
     useEffect(() => {
         async function loadSettings() {
             try {
-                const docRef = doc(db, "settings", "attendance");
-                const snap = await getDoc(docRef);
-                if (snap.exists()) {
-                    const data = snap.data();
+                const [attendanceSnap, cronSnap] = await Promise.all([
+                    getDoc(doc(db, "settings", "attendance")),
+                    getDoc(doc(db, "settings", "email_cron"))
+                ]);
+                if (attendanceSnap.exists()) {
+                    const data = attendanceSnap.data();
                     if (data.startTime) setStartTime(data.startTime);
                     if (data.endTime) setEndTime(data.endTime);
+                }
+                if (cronSnap.exists()) {
+                    const cronData = cronSnap.data();
+                    setCronPaused(Boolean(cronData.paused));
+                    if (typeof cronData.reason === "string") setCronReason(cronData.reason);
+                    if (typeof cronData.resumeDate === "string") setCronResumeDate(cronData.resumeDate);
+                } else {
+                    setCronPaused(false);
                 }
             } catch (err) {
                 console.error("Erro ao carregar configurações:", err);
@@ -81,6 +98,33 @@ export default function SettingsPage() {
             setFeedback({ type: "error", msg: "Falha ao salvar as configurações." });
         } finally {
             setIsSaving(false);
+        }
+    };
+
+    const handleSaveCronSettings = async (nextPaused?: boolean) => {
+        const targetPaused = typeof nextPaused === "boolean" ? nextPaused : cronPaused;
+        setIsSavingCron(true);
+        setCronFeedback(null);
+        try {
+            await setDoc(doc(db, "settings", "email_cron"), {
+                paused: targetPaused,
+                reason: cronReason.trim() || "Férias Escolares",
+                resumeDate: cronResumeDate || "",
+                updatedAt: new Date().toISOString(),
+                updatedBy: user?.email || "admin@prof.educacao.sp.gov.br"
+            }, { merge: true });
+            setCronPaused(targetPaused);
+            setCronFeedback({
+                type: "success",
+                msg: targetPaused
+                    ? "Cron de envio de e-mail pausado para todos os usuários!"
+                    : "Cron de envio de e-mail reativado nas configurações!"
+            });
+        } catch (error) {
+            console.error(error);
+            setCronFeedback({ type: "error", msg: "Falha ao atualizar status do cron de e-mails." });
+        } finally {
+            setIsSavingCron(false);
         }
     };
 
@@ -260,6 +304,68 @@ export default function SettingsPage() {
                         {isSaving ? "Salvando..." : "Salvar Configurações"}
                     </button>
                 </form>
+            </div>
+
+            {/* Card: Controle do Cron de Envio de E-mails */}
+            <div className="bg-white p-6 rounded-2xl shadow-sm border border-gray-100">
+                <div className="mb-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div>
+                        <h2 className="text-xl font-bold text-gray-900">Envio Automático de E-mails (Cron)</h2>
+                        <p className="text-sm text-gray-500 mt-1">Pause os relatórios automáticos por e-mail para todos os usuários durante férias ou recessos.</p>
+                    </div>
+                    <span className={`inline-flex items-center px-3 py-1 rounded-full text-xs font-bold self-start sm:self-auto ${cronPaused ? "bg-amber-100 text-amber-800 border border-amber-200" : "bg-green-100 text-green-800 border border-green-200"}`}>
+                        {cronPaused ? "⏸ Pausado" : "▶ Ativo"}
+                    </span>
+                </div>
+
+                {cronFeedback && (
+                    <div className={`p-4 rounded-xl border font-medium mb-5 ${cronFeedback.type === "success" ? "bg-green-50 text-green-700 border-green-200" : "bg-red-50 text-red-700 border-red-200"}`}>
+                        {cronFeedback.msg}
+                    </div>
+                )}
+
+                <div className="space-y-4">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                        <div className="sm:col-span-2 space-y-1">
+                            <label className="block text-xs font-bold text-gray-500 uppercase">Motivo da Pausa</label>
+                            <input
+                                type="text"
+                                value={cronReason}
+                                onChange={e => setCronReason(e.target.value)}
+                                placeholder="Ex: Férias Escolares"
+                                className="w-full border border-gray-300 rounded-xl px-4 py-2 text-sm text-gray-900 bg-white"
+                            />
+                        </div>
+                        <div className="space-y-1">
+                            <label className="block text-xs font-bold text-gray-500 uppercase">Retorno Previsto</label>
+                            <input
+                                type="date"
+                                value={cronResumeDate}
+                                onChange={e => setCronResumeDate(e.target.value)}
+                                className="w-full border border-gray-300 rounded-xl px-4 py-2 text-sm text-gray-900 bg-white"
+                            />
+                        </div>
+                    </div>
+
+                    <div className="flex flex-wrap gap-3">
+                        <button
+                            type="button"
+                            disabled={isSavingCron}
+                            onClick={() => handleSaveCronSettings(!cronPaused)}
+                            className={`flex-1 font-bold py-2.5 px-4 rounded-xl text-sm transition-colors disabled:opacity-50 ${cronPaused ? "bg-green-600 hover:bg-green-700 text-white" : "bg-amber-600 hover:bg-amber-700 text-white"}`}
+                        >
+                            {isSavingCron ? "Salvando..." : (cronPaused ? "Reativar Envio Automático" : "Pausar Envio de E-mails")}
+                        </button>
+                        <button
+                            type="button"
+                            disabled={isSavingCron}
+                            onClick={() => handleSaveCronSettings(cronPaused)}
+                            className="bg-gray-100 hover:bg-gray-200 text-gray-800 font-bold py-2.5 px-4 rounded-xl text-sm transition-colors disabled:opacity-50"
+                        >
+                            Salvar Detalhes
+                        </button>
+                    </div>
+                </div>
             </div>
 
             {/* Card 2: Bloqueio de Calendário */}
